@@ -2,6 +2,7 @@ import json
 import logging
 import gzip
 import time
+import hashlib
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlparse
@@ -23,6 +24,16 @@ class RSSManager:
         if not self.feeds_file.exists():
             self.feeds_file.write_text("[]")
 
+    def _sitemap_storage_dir(self, url: str) -> Path:
+        """获取单个 sitemap URL 的独立存储目录（按完整 URL 区分，避免同域名互相覆盖）"""
+        parsed = urlparse(url)
+        domain = parsed.netloc
+        url_hash = hashlib.md5(url.encode()).hexdigest()[:8]
+        path_slug = parsed.path.replace("/", "_").replace(".", "-").strip("-")[:50]
+        dir_path = self.sitemap_dir / domain / f"{path_slug}_{url_hash}"
+        dir_path.mkdir(parents=True, exist_ok=True)
+        return dir_path
+
     def download_sitemap(self, url: str) -> tuple[bool, str, Path | None, list[str]]:
         """下载并保存sitemap文件
 
@@ -36,18 +47,17 @@ class RSSManager:
             # 获取域名作为目录名
             logging.info(f"尝试下载sitemap: {url}")
             domain = urlparse(url).netloc
-            domain_dir = self.sitemap_dir / domain
-            domain_dir.mkdir(parents=True, exist_ok=True)
+            sitemap_dir = self._sitemap_storage_dir(url)
 
             # 检查今天是否已经更新过
-            last_update_file = domain_dir / "last_update.txt"
+            last_update_file = sitemap_dir / "last_update.txt"
             today = datetime.now().strftime("%Y%m%d")
             logging.info(f"今天的日期: {today}")
 
             # 保存文件
-            current_file = domain_dir / "sitemap-current.xml"
-            latest_file = domain_dir / "sitemap-latest.xml"
-            dated_file = domain_dir / f"{domain}_sitemap_{today}.xml"
+            current_file = sitemap_dir / "sitemap-current.xml"
+            latest_file = sitemap_dir / "sitemap-latest.xml"
+            dated_file = sitemap_dir / f"{domain}_sitemap_{today}.xml"
 
             if last_update_file.exists():
                 last_date = last_update_file.read_text().strip()
@@ -222,6 +232,17 @@ class RSSManager:
             logging.info(f"正在写入RSS订阅到文件: {self.feeds_file}")
             self.feeds_file.write_text(json.dumps(feeds, indent=2))
             logging.info(f"成功删除RSS订阅: {url}")
+
+            # 清理该 sitemap 的存储目录
+            try:
+                sitemap_dir = self._sitemap_storage_dir(url)
+                if sitemap_dir.exists():
+                    import shutil
+                    shutil.rmtree(sitemap_dir)
+                    logging.info(f"已清理 sitemap 存储目录: {sitemap_dir}")
+            except Exception as cleanup_err:
+                logging.warning(f"清理 sitemap 存储目录失败: {cleanup_err}")
+
             return True, ""
         except Exception as e:
             logging.error(f"删除RSS订阅失败: {url}", exc_info=True)
@@ -230,7 +251,7 @@ class RSSManager:
     def get_feeds(self) -> list:
         """获取所有监控的feeds"""
         try:
-            content = self.feeds_file.read_text()
+            content = self.feeds_file.read_text(encoding="utf-8-sig")
             return json.loads(content)
         except Exception as e:
             logging.error("读取feeds文件失败", exc_info=True)

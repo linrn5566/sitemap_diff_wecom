@@ -120,10 +120,9 @@ def force_send_keywords_summary(bot) -> None:
 
     for feed_url in feeds:
         try:
-            domain = urlparse(feed_url).netloc
-            domain_dir = rss_manager.sitemap_dir / domain
-            current_file = domain_dir / "sitemap-current.xml"
-            latest_file = domain_dir / "sitemap-latest.xml"
+            sitemap_dir = rss_manager._sitemap_storage_dir(feed_url)
+            current_file = sitemap_dir / "sitemap-current.xml"
+            latest_file = sitemap_dir / "sitemap-latest.xml"
 
             if current_file.exists() and latest_file.exists():
                 current_content = current_file.read_text()
