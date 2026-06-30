@@ -1,10 +1,12 @@
 # Site Bot
 
-一个支持 Telegram 和 Discord 的站点监控机器人。
+一个支持**企业微信群机器人 Webhook**推送的站点监控工具。每小时自动检查 sitemap 更新，发现新增 URL 后推送到企业微信群。
+
+同时保留对 Telegram / Discord 的可选向后兼容。
 
 ## 环境要求
 
-- Python 3.8+
+- Python 3.10+
 - pip
 - virtualenv
 
@@ -38,37 +40,59 @@ pip install -r requirements.txt
 # 复制环境变量示例文件
 cp env.example .env
 
-# 编辑.env文件，填入必要的配置
+# 编辑.env文件，填入企业微信 Webhook URL
 ```
 
 ### 环境变量说明
 
 必填配置:
-- `TELEGRAM_BOT_TOKEN`: Telegram机器人token (从@BotFather获取)
-- `TELEGRAM_TARGET_CHAT`: 消息发送目标 (可以是频道如@channelname或用户ID如123456789)
+- `WECOM_WEBHOOK_URL`: 企业微信群机器人 Webhook URL
+  - 获取方式：企业微信 PC 端 → 群聊 → 群设置 → 群机器人 → 添加机器人 → 复制 Webhook 地址
 
-可选配置:
-- `DISCORD_TOKEN`: Discord机器人token (如需Discord功能则必填)
+可选配置（向后兼容）:
+- `TELEGRAM_BOT_TOKEN`: Telegram 机器人 token
+- `TELEGRAM_TARGET_CHAT`: Telegram 消息发送目标
+- `DISCORD_TOKEN`: Discord 机器人 token
 
-## 运行方式
+## 使用方式
 
-1. 直接运行
+### 守护模式（定时监控）
+
+直接运行主程序，每小时自动检查所有订阅的 sitemap 更新并推送到企业微信群：
+
 ```bash
 python site-bot.py
 ```
 
-2. 使用启动脚本（推荐）
-```bash
-# 添加执行权限
-chmod +x restart.sh
+使用启动脚本（Linux）:
 
-# 运行脚本
+```bash
+chmod +x restart.sh
 ./restart.sh
+```
+
+### CLI 模式（交互式管理）
+
+企业微信 Webhook 是单向推送，不支持在群内发命令。使用 CLI 管理订阅：
+
+```bash
+# 查看所有监控的 sitemap
+python site-bot.py list
+
+# 添加新的 sitemap 监控
+python site-bot.py add https://example.com/sitemap.xml
+
+# 删除 sitemap 监控
+python site-bot.py del https://example.com/sitemap.xml
+
+# 手动触发关键词汇总推送
+python site-bot.py news
 ```
 
 ## 日志查看
 
-程序运行日志位于：
+程序运行日志直接输出到控制台。使用 restart.sh 启动时日志输出到：
+
 ```bash
 tail -f /tmp/site-bot.log
 ```
@@ -78,52 +102,41 @@ tail -f /tmp/site-bot.log
 ```
 project/
 ├── apps/                 # 应用入口层
-│   ├── telegram_bot.py
-│   └── discord_bot.py
+│   ├── wecom_bot.py     # 企业微信 Webhook 客户端 + 定时任务
+│   ├── telegram_bot.py  # Telegram 机器人（可选）
+│   └── discord_bot.py   # Discord 机器人（可选）
 ├── core/                 # 核心配置层
 │   └── config.py        # 配置文件处理
 ├── services/            # 具体服务层
-│   └── rss/            # RSS服务实现
-├── storage/             # 数据存储层
-└── site-bot.py         # 主程序入口
+│   └── rss/             # RSS 服务实现
+│       ├── commands.py  # 通知逻辑 + CLI 命令
+│       └── manager.py   # Sitemap 下载/比较/管理
+├── storage/             # 数据存储层（运行时自动创建）
+└── site-bot.py          # 主程序入口
 ```
+
+## 监控功能说明
+
+1. 添加 sitemap 后，程序会：
+   - 立即下载并保存 sitemap 文件
+   - 推送 sitemap 文件到企业微信群
+   - 如有新的 URL，会列出新增内容
+2. 定时任务会：
+   - 每小时检查一次所有订阅的 sitemap
+   - 自动对比并发现新增的 URL
+   - 将更新内容推送到企业微信群
+   - 发送关键词汇总（按域名分组）
+
+## 企业微信 Webhook 限制
+
+- 每个机器人每分钟最多发送 20 条消息
+- 文本消息上限 2048 字节，Markdown 消息上限 4096 字节（超长自动分段）
+- 文件发送需先上传素材（自动处理）
+- 请妥善保管 Webhook URL 中的 key，泄露后他人也可向群内发送消息
 
 ## 注意事项
 
-1. 确保.env文件中配置了正确的bot token和发送目标
-2. 运行restart.sh前确保在项目根目录
+1. 确保 .env 文件中配置了正确的 WECOM_WEBHOOK_URL
+2. 企业微信需要先注册账号（个人可免费注册）
 3. 首次运行时需要创建虚拟环境并安装依赖
-4. 发送目标(TELEGRAM_TARGET_CHAT)必须配置，否则程序无法正常工作
-5. 如果发送目标是Telegram频道，需要将机器人添加为频道的管理员，确保其有发布消息的权限
-## 命令使用说明
-
-### Telegram 命令
-- `/start` - 启动机器人
-- `/help` - 显示帮助信息
-- `/rss` - RSS订阅管理，包含以下子命令：
-  - `/rss list` - 显示所有监控的sitemap列表
-  - `/rss add URL` - 添加新的sitemap监控（URL必须以sitemap.xml结尾）
-  - `/rss del URL` - 删除指定的sitemap监控
-- `/news` - 手动触发关键词汇总的生成和发送。该命令会比较每个监控源已存储的 `current` 和 `latest` sitemap 文件，收集所有新增的 URL，并发送汇总的关键词速览到配置的目标频道。
-
-示例:
-```bash
-# 查看所有监控的sitemap
-/rss list
-
-# 添加新的sitemap监控
-/rss add https://example.com/sitemap.xml
-
-# 删除sitemap监控
-/rss del https://example.com/sitemap.xml
-```
-
-### 监控功能说明
-1. 添加sitemap后，机器人会：
-   - 立即下载并保存sitemap文件
-   - 发送sitemap文件到指定频道/用户
-   - 如有新的URL，会单独列出发送
-2. 定时任务会：
-   - 每小时检查一次所有订阅的sitemap
-   - 自动对比并发现新增的URL
-   - 将更新内容发送到指定频道/用户
+4. 如需同时使用 Telegram/Discord，安装对应依赖后在 .env 中配置 token
