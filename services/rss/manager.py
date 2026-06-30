@@ -1,5 +1,6 @@
 import json
 import logging
+import gzip
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlparse
@@ -76,16 +77,23 @@ class RSSManager:
             response = requests.get(url, timeout=10, headers=headers)
             response.raise_for_status()
 
+            # 如果是 .gz 压缩文件，解压后获取 XML 内容
+            if url.lower().endswith(".gz"):
+                sitemap_content = gzip.decompress(response.content).decode("utf-8")
+                logging.info(f"检测到 .gz 压缩文件，已解压，解压后大小: {len(sitemap_content)} 字符")
+            else:
+                sitemap_content = response.text
+
             new_urls = []
             # 如果存在current文件，比较差异
             if current_file.exists():
                 old_content = current_file.read_text()
-                new_urls = self.compare_sitemaps(response.text, old_content)
+                new_urls = self.compare_sitemaps(sitemap_content, old_content)
                 current_file.replace(latest_file)
 
             # 保存新文件
-            current_file.write_text(response.text)
-            dated_file.write_text(response.text)  # 临时文件，用于发送到频道后删除
+            current_file.write_text(sitemap_content)
+            dated_file.write_text(sitemap_content)  # 临时文件，用于发送到频道后删除
 
             # 更新最后更新日期
             last_update_file.write_text(today)
