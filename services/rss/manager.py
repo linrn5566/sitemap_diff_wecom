@@ -1,6 +1,7 @@
 import json
 import logging
 import gzip
+import time
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlparse
@@ -71,18 +72,8 @@ class RSSManager:
                     )
 
             # 下载新文件
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-            }
-            response = requests.get(url, timeout=10, headers=headers)
-            response.raise_for_status()
-
-            # 如果是 .gz 压缩文件，解压后获取 XML 内容
-            if url.lower().endswith(".gz"):
-                sitemap_content = gzip.decompress(response.content).decode("utf-8")
-                logging.info(f"检测到 .gz 压缩文件，已解压，解压后大小: {len(sitemap_content)} 字符")
-            else:
-                sitemap_content = response.text
+            response = self._request_sitemap(url)
+            sitemap_content = self._decode_sitemap_content(url, response)
 
             new_urls = []
             # 如果存在current文件，比较差异
@@ -105,6 +96,74 @@ class RSSManager:
             return False, f"下载失败: {str(e)}", None, []  # 只添加空列表返回
         except Exception as e:
             return False, f"保存失败: {str(e)}", None, []  # 只添加空列表返回
+
+    def _request_sitemap(self, url: str) -> requests.Response:
+        """使用更接近浏览器的请求方式下载 sitemap，降低部分站点 403 的概率。"""
+        parsed = urlparse(url)
+        origin = f"{parsed.scheme}://{parsed.netloc}/"
+        session = requests.Session()
+
+        browser_headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/122.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/xml,text/xml,application/xhtml+xml,text/html,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7",
+            "Accept-Encoding": "gzip, deflate",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+            "Referer": origin,
+        }
+        googlebot_headers = {
+            "User-Agent": "Googlebot/2.1 (+http://www.google.com/bot.html)",
+            "Accept": "*/*",
+        }
+
+        attempts = [
+            ("browser headers", browser_headers, False),
+            ("browser headers after homepage warmup", browser_headers, True),
+            ("googlebot headers", googlebot_headers, False),
+        ]
+
+        last_response = None
+        for index, (name, headers, warmup) in enumerate(attempts, 1):
+            if warmup:
+                try:
+                    session.get(origin, headers=headers, timeout=10)
+                except requests.exceptions.RequestException as e:
+                    logging.warning(f"sitemap 预热首页失败 ({origin}): {e}")
+
+            logging.info(f"下载 sitemap 尝试 {index}/{len(attempts)}: {name}")
+            response = session.get(url, timeout=20, headers=headers)
+            last_response = response
+            if response.status_code != 403:
+                response.raise_for_status()
+                return response
+
+            logging.warning(f"sitemap 下载被拒绝 403，准备重试: {url}")
+            time.sleep(1)
+
+        if last_response is not None:
+            last_response.raise_for_status()
+        raise requests.exceptions.RequestException(f"下载失败: {url}")
+
+    def _decode_sitemap_content(self, url: str, response: requests.Response) -> str:
+        """解码普通 XML 或 .gz sitemap 内容。"""
+        content = response.content
+        if url.lower().endswith(".gz") or content.startswith(b"\x1f\x8b"):
+            if content.startswith(b"\x1f\x8b"):
+                sitemap_content = gzip.decompress(content).decode("utf-8")
+                logging.info(
+                    f"检测到 gzip 压缩 sitemap，已解压，解压后大小: {len(sitemap_content)} 字符"
+                )
+                return sitemap_content
+
+            logging.info("URL 以 .gz 结尾，但响应内容已被服务器或 requests 解压，按文本处理")
+
+        response.encoding = response.encoding or "utf-8"
+        return response.text
 
     def add_feed(self, url: str) -> tuple[bool, str, Path | None, list[str]]:
         """添加sitemap监控
