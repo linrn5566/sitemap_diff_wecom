@@ -1,5 +1,7 @@
 import logging
 import asyncio
+import gzip
+import shutil
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -8,6 +10,9 @@ import requests
 from core.config import wecom_config
 
 logger = logging.getLogger(__name__)
+
+WECOM_MIN_FILE_SIZE = 5
+WECOM_MAX_FILE_SIZE = 20 * 1024 * 1024
 
 
 class WeComBot:
@@ -43,7 +48,13 @@ class WeComBot:
 
     def send_file(self, file_path: Path) -> bool:
         """发送文件（先上传素材再发送文件消息）"""
+        upload_path = None
+        remove_upload_file = False
         try:
+            upload_path, remove_upload_file = self._prepare_upload_file(file_path)
+            if not upload_path:
+                return False
+
             # 1. 上传文件获取 media_id
             key = self._extract_key()
             if not key:
@@ -51,10 +62,10 @@ class WeComBot:
                 return False
 
             upload_url = f"https://qyapi.weixin.qq.com/cgi-bin/webhook/upload_media?key={key}&type=file"
-            with open(file_path, "rb") as f:
+            with open(upload_path, "rb") as f:
                 resp = requests.post(
                     upload_url,
-                    files={"file": (file_path.name, f)},
+                    files={"file": (upload_path.name, f)},
                     timeout=30,
                 )
             data = resp.json()
@@ -69,6 +80,46 @@ class WeComBot:
         except Exception as e:
             logger.error(f"发送文件失败: {file_path}, {e}")
             return False
+        finally:
+            if remove_upload_file and upload_path and upload_path.exists():
+                try:
+                    upload_path.unlink()
+                except OSError as e:
+                    logger.warning(f"删除临时压缩文件失败: {upload_path}, {e}")
+
+    def _prepare_upload_file(self, file_path: Path) -> tuple[Path | None, bool]:
+        """准备企业微信可上传的文件，过大的 XML 会先压缩成 .gz。"""
+        size = file_path.stat().st_size
+        if size < WECOM_MIN_FILE_SIZE:
+            logger.warning(f"文件过小，跳过上传: {file_path}, size={size}")
+            return None, False
+
+        if size <= WECOM_MAX_FILE_SIZE:
+            return file_path, False
+
+        compressed_path = file_path.with_name(f"{file_path.name}.gz")
+        logger.warning(
+            f"文件超过企业微信 20MB 上传限制，尝试 gzip 压缩: {file_path}, size={size}"
+        )
+
+        with open(file_path, "rb") as src, gzip.open(compressed_path, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+        compressed_size = compressed_path.stat().st_size
+        if WECOM_MIN_FILE_SIZE <= compressed_size <= WECOM_MAX_FILE_SIZE:
+            logger.info(
+                f"已压缩 sitemap 文件用于上传: {compressed_path}, size={compressed_size}"
+            )
+            return compressed_path, True
+
+        logger.error(
+            f"压缩后文件仍不满足企业微信上传限制，跳过上传: {compressed_path}, size={compressed_size}"
+        )
+        try:
+            compressed_path.unlink()
+        except OSError:
+            pass
+        return None, False
 
     def _extract_key(self) -> str:
         """从 webhook URL 中提取 key 参数"""

@@ -45,15 +45,20 @@ def send_update_notification(
 
         # 2. 发送 sitemap 文件
         if dated_file and dated_file.exists():
-            if bot.send_file(dated_file):
-                logger.info(f"已发送 sitemap 文件: {dated_file} for {url}")
+            try:
+                if bot.send_file(dated_file):
+                    logger.info(f"已发送 sitemap 文件: {dated_file} for {url}")
+                else:
+                    logger.warning(f"sitemap 文件未发送，可能超过企业微信上传限制: {dated_file}")
+                    bot.send_markdown(
+                        f"⚠️ `{domain}` 的 sitemap 文件过大，已跳过文件上传；更新摘要和新增 URL 正常推送。"
+                    )
+            finally:
                 try:
                     dated_file.unlink()
                     logger.info(f"已删除临时 sitemap 文件: {dated_file}")
                 except OSError as e:
                     logger.error(f"删除文件失败: {dated_file}, {e}")
-            else:
-                logger.error(f"发送 sitemap 文件失败: {dated_file}")
 
         # 3. 批量发送新增 URL（每 20 条一组，避免触发频率限制）
         if new_urls:
