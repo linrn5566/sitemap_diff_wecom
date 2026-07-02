@@ -2,7 +2,9 @@ import logging
 import asyncio
 import gzip
 import shutil
+import time
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlparse
 
 import requests
@@ -13,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 WECOM_MIN_FILE_SIZE = 5
 WECOM_MAX_FILE_SIZE = 20 * 1024 * 1024
+WECOM_REQUEST_INTERVAL_SECONDS = 3.2
+WECOM_RATE_LIMIT_RETRY_SECONDS = 65
+WECOM_MAX_RETRIES = 3
 
 
 class WeComBot:
@@ -20,23 +25,65 @@ class WeComBot:
 
     def __init__(self, webhook_url: str):
         self.webhook_url = webhook_url
+        self._request_lock = Lock()
+        self._last_request_at = 0.0
 
     # ------------------------------------------------------------------
     #  底层发送
     # ------------------------------------------------------------------
 
+    def _wait_for_rate_limit(self) -> None:
+        elapsed = time.monotonic() - self._last_request_at
+        sleep_seconds = WECOM_REQUEST_INTERVAL_SECONDS - elapsed
+        if sleep_seconds > 0:
+            time.sleep(sleep_seconds)
+
+    def _request_json(self, request_factory, action: str) -> dict | None:
+        """按企业微信机器人频率限制串行请求，并在限频时等待重试。"""
+        with self._request_lock:
+            for attempt in range(1, WECOM_MAX_RETRIES + 1):
+                self._wait_for_rate_limit()
+                try:
+                    resp = request_factory()
+                    self._last_request_at = time.monotonic()
+                    data = resp.json()
+                except Exception as e:
+                    self._last_request_at = time.monotonic()
+                    if attempt < WECOM_MAX_RETRIES:
+                        retry_seconds = min(5 * attempt, 15)
+                        logger.warning(
+                            f"企业微信{action}请求失败，{retry_seconds} 秒后重试 "
+                            f"({attempt}/{WECOM_MAX_RETRIES}): {e}"
+                        )
+                        time.sleep(retry_seconds)
+                        continue
+                    logger.error(f"企业微信{action}请求失败: {e}")
+                    return None
+
+                if data.get("errcode") == 45009 and attempt < WECOM_MAX_RETRIES:
+                    logger.warning(
+                        f"企业微信接口触发频率限制，{WECOM_RATE_LIMIT_RETRY_SECONDS} 秒后重试 "
+                        f"({attempt}/{WECOM_MAX_RETRIES}): {data}"
+                    )
+                    time.sleep(WECOM_RATE_LIMIT_RETRY_SECONDS)
+                    continue
+
+                return data
+
+        return None
+
     def _post(self, payload: dict) -> bool:
         """发送 webhook 请求"""
-        try:
-            resp = requests.post(self.webhook_url, json=payload, timeout=10)
-            data = resp.json()
-            if data.get("errcode") == 0:
-                return True
-            logger.error(f"企业微信返回错误: {data}")
+        data = self._request_json(
+            lambda: requests.post(self.webhook_url, json=payload, timeout=10),
+            "webhook",
+        )
+        if not data:
             return False
-        except Exception as e:
-            logger.error(f"企业微信 webhook 请求失败: {e}")
-            return False
+        if data.get("errcode") == 0:
+            return True
+        logger.error(f"企业微信返回错误: {data}")
+        return False
 
     def send_text(self, content: str) -> bool:
         """发送文本消息（单条上限 2048 字节）"""
@@ -62,13 +109,17 @@ class WeComBot:
                 return False
 
             upload_url = f"https://qyapi.weixin.qq.com/cgi-bin/webhook/upload_media?key={key}&type=file"
-            with open(upload_path, "rb") as f:
-                resp = requests.post(
-                    upload_url,
-                    files={"file": (upload_path.name, f)},
-                    timeout=30,
-                )
-            data = resp.json()
+            def upload_request():
+                with open(upload_path, "rb") as f:
+                    return requests.post(
+                        upload_url,
+                        files={"file": (upload_path.name, f)},
+                        timeout=30,
+                    )
+
+            data = self._request_json(upload_request, "上传文件")
+            if not data:
+                return False
             if data.get("errcode") != 0:
                 logger.error(f"上传文件失败: {data}")
                 return False
